@@ -54,8 +54,7 @@ RUN mkdir -p /out/bin \
     fi
 
 # ---- 通道 B：源码编译 ----
-RUN --mount=type=cache,id=maya-ppu-ccache,target=/root/.cache/ccache \
-    set -e; \
+RUN set -e; \
     if [ ! -f /out/.need_build ]; then exit 0; fi; \
     . /usr/local/PPU_SDK/envsetup.sh; \
     echo "nvcc: $(which nvcc)"; nvcc --version | tail -1; \
@@ -105,17 +104,14 @@ COPY --from=build /out/bin      /opt/maya/build
 COPY docker/ppu/entrypoint.sh   /usr/local/bin/maya-entrypoint
 RUN chmod +x /usr/local/bin/maya-entrypoint
 
+COPY docker/ppu/pkgs.py /usr/local/bin/maya-pkgs
 ARG PIP_INDEX_URL=""
-RUN python3 -m venv /opt/maya/.venv \
+RUN chmod +x /usr/local/bin/maya-pkgs \
+ && python3 -m venv /opt/maya/.venv \
  && /opt/maya/.venv/bin/pip install -q --upgrade pip \
- && PKGS=$(python3 - <<'PY'
-import re, pathlib
-src = pathlib.Path('/opt/maya/setup.py').read_text(encoding='utf-8', errors='ignore')
-m = re.search(r'PY_PACKAGES\s*=\s*\[(.*?)\]', src, re.S)
-p = re.findall(r'["\']([^"\']+)["\']', m.group(1)) if m else []
-print(' '.join(x for x in p if x not in {'cmake', 'ninja'}))
-PY
- ) && /opt/maya/.venv/bin/pip install -q ${PIP_INDEX_URL:+--index-url ${PIP_INDEX_URL}} $PKGS
+ && PKGS=$(python3 /usr/local/bin/maya-pkgs /opt/maya/setup.py) \
+ && echo "venv packages: $PKGS" \
+ && /opt/maya/.venv/bin/pip install -q ${PIP_INDEX_URL:+--index-url ${PIP_INDEX_URL}} $PKGS
 
 VOLUME ["/models", "/data"]
 EXPOSE 8080
