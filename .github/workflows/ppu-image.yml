@@ -163,7 +163,7 @@ jobs:
         if: ${{ github.event_name == 'push' || inputs.export_tar }}
         uses: actions/upload-artifact@v4
         with:
-          name: maya-ppu-${{ env.TAG }}-tar-parts
+          name: maya-ppu-tar-parts-${{ github.run_number }}
           path: out/*
           retention-days: 7
           if-no-files-found: error
