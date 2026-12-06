@@ -12,7 +12,7 @@
 #
 # 构建不需要显卡；运行需要 4 张 610E 直通进容器。
 
-ARG PPU_SDK_IMAGE=harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.1.0:2.3.0
+ARG PPU_SDK_IMAGE=harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.2.1:2.3.0
 
 # ============================================================================
 # 阶段 1：构建
@@ -41,8 +41,22 @@ RUN if [ -d /src/vendor/llama.cpp/ggml ]; then \
         echo "ERROR: 缺少 vendor/llama.cpp（内网构建不能联网下载 ggml）" >&2; exit 1; \
     fi
 
+# ---- 通道 A：复用预编译产物（推荐）----
+# ds4 引擎里 src/ds4/ds4_iq.cu 单个 TU 在 PPU 后端要编 1 小时以上，重复编译代价太大。
+# 把已经编好的二进制放进 vendor/prebuilt/，这一步直接拷走，跳过下面的编译。
+ARG PREBUILT=1
+COPY vendor/prebuilt/ /prebuilt/
+RUN mkdir -p /out/bin \
+ && if [ "$PREBUILT" = "1" ] && ls /prebuilt/* >/dev/null 2>&1; then \
+        cp /prebuilt/* /out/bin/ && echo "== 使用预编译产物 ==" && ls -lh /out/bin; \
+    else \
+        touch /out/.need_build; echo "== 没有预编译产物，将从源码编译 =="; \
+    fi
+
+# ---- 通道 B：源码编译 ----
 RUN --mount=type=cache,id=maya-ppu-ccache,target=/root/.cache/ccache \
     set -e; \
+    if [ ! -f /out/.need_build ]; then exit 0; fi; \
     . /usr/local/PPU_SDK/envsetup.sh; \
     echo "nvcc: $(which nvcc)"; nvcc --version | tail -1; \
     if [ "$MAYA_BACKEND" = "ppu" ]; then BK="-DMAYA_ENABLE_PPU=ON -DMAYA_PPU_SDK_ROOT=/usr/local/PPU_SDK"; \
@@ -60,7 +74,7 @@ RUN --mount=type=cache,id=maya-ppu-ccache,target=/root/.cache/ccache \
     && jobs="${JOBS:-$(( $(nproc) / 2 ))}" && [ "$jobs" -ge 1 ] || jobs=1; \
     ccache --zero-stats >/dev/null; \
     for t in ${MAYA_TARGETS}; do echo "== $t =="; cmake --build /build --target "$t" -j "$jobs"; done; \
-    mkdir -p /out/bin; for t in ${MAYA_TARGETS}; do cp "/build/$t" "/out/bin/$t"; done; \
+    for t in ${MAYA_TARGETS}; do cp "/build/$t" "/out/bin/$t"; done; \
     ccache --show-stats | tail -5
 
 # ============================================================================

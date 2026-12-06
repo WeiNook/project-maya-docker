@@ -12,7 +12,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 
-SDK_IMAGE="harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.1.0:2.3.0"
+SDK_IMAGE="harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.2.1:2.3.0"
 ARCH="sm_80"
 TARGETS="maya-ds4 maya"
 TAG=""
