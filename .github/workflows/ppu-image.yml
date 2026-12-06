@@ -86,7 +86,7 @@ jobs:
 
       - name: 构建镜像（从源码编译引擎）
         run: |
-          set -e
+          set -eo pipefail
           VER=$(cat VERSION)
           SHORT=$(git rev-parse --short HEAD)
           TAG="${VER}-zw610e"
@@ -103,7 +103,7 @@ jobs:
 
       - name: 冒烟测试
         run: |
-          set -e
+          set -eo pipefail
           # 引擎能否启动并打印用法（容器内无卡，只验证二进制与依赖库）
           docker run --rm --entrypoint "/opt/maya/build/${TARGETS%% *}" "${LOCAL_IMAGE}" --help | head -5
           # 入口脚本应能跑起来并给出明确的设备提示
