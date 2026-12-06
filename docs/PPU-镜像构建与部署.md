@@ -76,6 +76,29 @@ ppu-smi | head -8                          # 确认 HGGC Version 不是 N/A
 
 ---
 
+## 2.0 在 GitHub 上构建（推荐，免维护构建机）
+
+仓库里带了一条 GitHub Actions 流水线：`.github/workflows/ppu-image.yml`
+
+**触发**：仓库页面 → Actions → 「PPU 镜像构建」→ Run workflow；或打 tag `ppu-v*` 自动跑。
+
+**可填参数**：`sdk_image`（默认 2.2.1）、`ppu_arch`（默认 80）、`targets`（默认 `maya-ds4`）、
+`push_ghcr`、`export_tar`。
+
+**它会做**：腾磁盘并挪 docker 数据目录到 `/mnt` → 按 `setup.py` 里 pin 的 commit 取 llama.cpp →
+从源码编译引擎 → 冒烟测试 → 推 GHCR（`ghcr.io/<owner>/<repo>/maya-ppu:<版本>-zw610e`）→
+导出 tar、按 1.9GB 分卷并上传 artifact。
+
+**耗时**：约 40–90 分钟（runner 4 vCPU；`ds4_iq.cu` 单个 TU 就很慢），上限设 350 分钟。
+
+**拿产物**：Actions 运行页底部的 `Artifacts` → `maya-ppu-<版本>-zw610e-tar-parts`（含分卷与 `.sha256`）。
+下载后按 Summary 里的三行命令合并、校验、导入内网。
+
+> 私有仓库注意：artifact 有配额，11GB 分卷可能超限；此时把 `export_tar` 关掉，只用 GHCR，
+> 或在有外网的机器上 `nerdctl pull` 后再自行 `nerdctl save`。
+
+---
+
 ## 2. 构建
 
 ```bash

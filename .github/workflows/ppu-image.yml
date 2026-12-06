@@ -1,0 +1,194 @@
+name: PPU 镜像构建
+
+# 在 GitHub 上编译 maya 的 PPU 镜像：DeepSeek 引擎（maya-ds4）+ PPU SDK 运行时。
+# 产物：GHCR 镜像 + 可搬运的 tar 分卷（给无外网内网用 nerdctl import/load）。
+#
+# 说明
+#   - 构建机不需要显卡，编译只需 PPU SDK；显卡只在运行期需要。
+#   - SDK 基础镜像来自公开 harbor，runner 能直连；若拉不动，改 sdk_image 输入。
+#   - 全程约 40–90 分钟（ds4_iq.cu 单个 TU 就要编很久），超时上限设 350 分钟。
+
+on:
+  workflow_dispatch:
+    inputs:
+      sdk_image:
+        description: PPU SDK 基础镜像
+        required: false
+        default: harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.2.1:2.3.0
+      ppu_arch:
+        description: PPU 目标架构（SDK 的 nvcc 白名单到 sm_87）
+        required: false
+        default: "80"
+      targets:
+        description: 要编的引擎
+        required: false
+        default: maya-ds4
+      push_ghcr:
+        description: 推送到 GHCR
+        type: boolean
+        default: true
+      export_tar:
+        description: 导出可搬运的 tar 分卷（约 11GB）
+        type: boolean
+        default: true
+  push:
+    tags:
+      - "ppu-v*"
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  SDK_IMAGE: ${{ github.event.inputs.sdk_image || 'harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.2.1:2.3.0' }}
+  PPU_ARCH: ${{ github.event.inputs.ppu_arch || '80' }}
+  TARGETS: ${{ github.event.inputs.targets || 'maya-ds4' }}
+  IMAGE_NAME: maya-ppu
+
+jobs:
+  build:
+    name: 编译并打包镜像
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 腾磁盘并把 docker 数据目录挪到大盘
+        run: |
+          set -e
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+                      /usr/local/lib/node_modules /opt/az /usr/lib/Azure 2>/dev/null || true
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile 2>/dev/null || true
+          sudo mkdir -p /mnt/docker
+          sudo systemctl stop docker 2>/dev/null || true
+          echo '{"data-root":"/mnt/docker","features":{"containerd-snapshotter":false}}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl start docker
+          echo "--- 磁盘 ---"; df -h / /mnt | sed -n '1,4p'
+          docker info --format 'docker root: {{.DockerRootDir}}  storage: {{.Driver}}'
+
+      - name: 准备 llama.cpp（ggml 的 CPU 后端，按 setup.py pin 的 commit）
+        run: |
+          set -e
+          COMMIT=$(grep -oE 'LLAMA_CPP_COMMIT[[:space:]]*=[[:space:]]*"[0-9a-f]{40}"' setup.py | grep -oE '[0-9a-f]{40}' | head -1)
+          echo "pinned commit: $COMMIT"
+          test -n "$COMMIT"
+          rm -rf vendor/llama.cpp
+          mkdir -p vendor/llama.cpp
+          git -C vendor/llama.cpp init -q
+          git -C vendor/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp
+          git -C vendor/llama.cpp fetch -q --depth 1 origin "$COMMIT"
+          git -C vendor/llama.cpp checkout -q FETCH_HEAD
+          test -d vendor/llama.cpp/ggml
+          du -sh vendor/llama.cpp
+
+      - name: 构建镜像（从源码编译引擎）
+        run: |
+          set -e
+          VER=$(cat VERSION)
+          SHORT=$(git rev-parse --short HEAD)
+          TAG="${VER}-zw610e"
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "LOCAL_IMAGE=${IMAGE_NAME}:${TAG}" >> "$GITHUB_ENV"
+          docker build -f docker/ppu/Dockerfile \
+            -t "${IMAGE_NAME}:${TAG}" \
+            --build-arg PPU_SDK_IMAGE="${SDK_IMAGE}" \
+            --build-arg PPU_ARCH="${PPU_ARCH}" \
+            --build-arg MAYA_TARGETS="${TARGETS}" \
+            --build-arg PREBUILT=0 \
+            . 2>&1 | tail -60
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep "${IMAGE_NAME}"
+
+      - name: 冒烟测试
+        run: |
+          set -e
+          # 引擎能否启动并打印用法（容器内无卡，只验证二进制与依赖库）
+          docker run --rm --entrypoint "/opt/maya/build/${TARGETS%% *}" "${LOCAL_IMAGE}" --help | head -5
+          # 入口脚本应能跑起来并给出明确的设备提示
+          docker run --rm --entrypoint /usr/local/bin/maya-entrypoint "${LOCAL_IMAGE}" 2>&1 | head -6 || true
+          # 关键文件在位
+          docker run --rm --entrypoint sh "${LOCAL_IMAGE}" -c \
+            'ls -l /opt/maya/build/ /usr/local/PPU_SDK/ppu-smi/bin/ppu-smi | tail -6'
+
+      - name: 推送到 GHCR
+        if: ${{ github.event_name == 'push' || inputs.push_ghcr }}
+        run: |
+          set -e
+          REPO="${GITHUB_REPOSITORY,,}"
+          IMG="ghcr.io/${REPO}/${IMAGE_NAME}"
+          SHORT=$(git rev-parse --short HEAD)
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag "${LOCAL_IMAGE}" "${IMG}:${TAG}"
+          docker tag "${LOCAL_IMAGE}" "${IMG}:${TAG}-${SHORT}"
+          docker tag "${LOCAL_IMAGE}" "${IMG}:latest"
+          docker push "${IMG}:${TAG}"
+          docker push "${IMG}:${TAG}-${SHORT}"
+          docker push "${IMG}:latest"
+          {
+            echo "### 镜像已推送 \`${IMG}:${TAG}\`"
+            echo ""
+            echo '```'
+            echo "nerdctl pull ${IMG}:${TAG}   # 有外网的机器"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 导出可搬运的 tar 并分卷
+        if: ${{ github.event_name == 'push' || inputs.export_tar }}
+        run: |
+          set -e
+          mkdir -p out
+          OUT="out/${IMAGE_NAME}-${TAG}-image.tar"
+          docker save "${LOCAL_IMAGE}" -o "$OUT"
+          SIZE=$(stat -c %s "$OUT")
+          echo "layered tar size: $SIZE"
+          if [ "$SIZE" -lt 100000000 ]; then
+            # 层导出异常（containerd 快照存储下可能出现只写 manifest 的情况）：退回扁平化根文件系统
+            echo "层导出异常，改为扁平化导出（内网用 nerdctl import）"
+            CID=$(docker create "${LOCAL_IMAGE}" true)
+            docker export "$CID" -o "$OUT"
+            docker rm "$CID" >/dev/null
+            echo "flat" > out/FORMAT
+          else
+            echo "layered" > out/FORMAT
+          fi
+          ls -lh "$OUT"
+          sha256sum "$OUT" | tee "out/${IMAGE_NAME}-${TAG}-image.tar.sha256"
+          split -b 1900m -d -a 2 "$OUT" "out/${IMAGE_NAME}-${TAG}-image.tar.part-"
+          rm -f "$OUT"
+          ls -lh out/
+
+      - name: 上传 tar 分卷
+        if: ${{ github.event_name == 'push' || inputs.export_tar }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: maya-ppu-${{ env.TAG }}-tar-parts
+          path: out/*
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: 写使用说明到 Summary
+        if: always()
+        run: |
+          FMT=$(cat out/FORMAT 2>/dev/null || echo unknown)
+          {
+            echo "## PPU 镜像构建结果"
+            echo ""
+            echo "- 镜像：\`${LOCAL_IMAGE}\`"
+            echo "- SDK：\`${SDK_IMAGE}\`"
+            echo "- 架构：\`${PPU_ARCH}\`　引擎：\`${TARGETS}\`"
+            echo "- tar 格式：\`${FMT}\`（layered=nerdctl load；flat=nerdctl import）"
+            echo ""
+            echo "### 搬到内网后"
+            echo ""
+            echo '```bash'
+            echo "cat maya-ppu-*-image.tar.part-* > image.tar"
+            echo "sha256sum -c maya-ppu-*-image.tar.sha256"
+            if [ "$FMT" = "flat" ]; then
+              echo "sudo nerdctl import image.tar maya-ppu:${TAG}"
+            else
+              echo "sudo nerdctl load -i image.tar"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
