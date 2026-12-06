@@ -1203,7 +1203,7 @@ __global__ void __launch_bounds__(kThreads) set_kernel(const SetArgs a) {
     }
 }
 
-#if !defined(MAYA_USE_HIP) || MAYA_HAS_WMMA
+#if (!defined(MAYA_USE_HIP) || MAYA_HAS_WMMA) && !defined(MAYA_NO_PTX)
 // the same on the tensor cores (sm_70+; AMD: RDNA 3 / 4's, rocWMMA): 8 warps each 16 rows x 32 outputs, the tiles
 // F16 in shared memory.  RM > 1: a block takes RM x 64 rows (each warp RM x 16), every weight tile decoded once for
 // all of them - an expert's weights decoded once per 64 * RM of its rows, not once per 64 (the decode is most of the
@@ -1908,6 +1908,9 @@ __global__ void __launch_bounds__(kThreads) values_kernel(const uint8_t* __restr
 bool tc_ok() {
 #if defined(MAYA_USE_HIP) && !MAYA_HAS_WMMA
     return false;
+#elif defined(MAYA_NO_PTX)
+    // (PPU: the WMMA path is compiled out - see the guard on set_tc_kernel; the F32 kernel runs instead)
+    return false;
 #else
     static const bool off = [] {
         const char* v = std::getenv("MAYA_DS4_NO_TC");
@@ -2195,7 +2198,7 @@ static int tc_rows_mult() {   // (set_tc_kernel's RM for this device: DS4_IQ_TC_
 }
 template <int T, bool GU, int EPI = 0>
 void launch_set(const SetArgs& a, dim3 grid, cudaStream_t s) {
-#if !defined(MAYA_USE_HIP) || MAYA_HAS_WMMA
+#if (!defined(MAYA_USE_HIP) || MAYA_HAS_WMMA) && !defined(MAYA_NO_PTX)
     if (tc_ok()) {
         SetArgs b = a;   // (gate / up: FP16 rows when the caller gave them - set_gate_up's x16)
         b.xh_vec = b.xh != nullptr && ((uintptr_t) b.xh & 15) == 0 && (b.ldx & 7) == 0 ? 1 : 0;

@@ -60,6 +60,12 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 option(MAYA_ENABLE_CUDA "Build the CUDA targets (Phase 2+)" OFF)
+# 真武 PPU 走 CUDA 兼容层构建时打开：把张量核/内联 PTX 的快路径编译期关掉。
+# （SDK 的 ppu_clang++ 在 ds4_iq.cu 的 WMMA 段上会挂死，实测 240s 无进展；关掉后退回 F32 kernel）
+option(MAYA_NO_PTX "Compile out inline-PTX / tensor-core fast paths (PPU CUDA-wrapper builds)" OFF)
+if(MAYA_NO_PTX)
+  add_compile_definitions(MAYA_NO_PTX=1)
+endif()
 option(MAYA_ENABLE_HIP "Build the HIP targets for gfx1100 wave32 hardware" OFF)
 # the Qwen4 MoE engine alone (docs/QWEN4MOE_PLAN.md, section 4): cmake/qwen4moe.cmake, then none of the other targets
 option(MAYA_QWEN4MOE_ONLY "Build only maya-qwen4moe (the Qwen4 MoE engine)" OFF)
