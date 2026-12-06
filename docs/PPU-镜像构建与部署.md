@@ -30,18 +30,16 @@
 | 拉取 SDK 镜像 | ✅ `flagos-base-thead-ppu2.1.0:2.3.0`，Ubuntu 24.04，含 `/usr/local/PPU_SDK/CUDA_SDK` |
 | CMake 识别工具链 | ✅ `Found CUDAToolkit 13.0.0` + `Maya: CUDA enabled, arch 80` |
 | PTX 构造（mma.sync / cp.async / wmma） | ✅ 全部编译通过（见 `docs/PPU-编译门控清单.md` 顶部实测表） |
-| `maya-ds4` 整体编译 | ⚠️ **106 个目标中 105 个通过（0 error）**，唯一卡点：`src/ds4/ds4_iq.cu` 让 `ppu_clang++` **前端挂死**（`-fsyntax-only` 也一样，240–300s 无进展、CPU 0%） |
-| 编译器真身 | `ppu_clang++`，由 `nvcc` 包装驱动；架构映射 `sm_80→ppu_10`、`sm_89/sm_90→ppu_15`（见 `CUDA_SDK/bin/nvcc_wrapper.cfg`） |
+| `maya-ds4` 整体编译 | ⚠️ **106 个目标中 105 个通过（0 error）**；`src/ds4/ds4_iq.cu` **编译极慢**（`llc` 单进程 99% CPU、`TIME+` 超过 73 分钟），不是挂死——**需要耐心，或换核数更多的构建机** |
+| 编译器真身 | `ppu_clang++`（2.1.0 经 `nvcc` 包装；2.2.1 起直接调 `hgcc`）；架构映射 `sm_80→ppu_10`、`sm_89/sm_90→ppu_15` |
+| SDK 版本差异 | **2.2.1 修好了 `__nv_expf` 未实现的问题**（2.1.0 下 `-O0` 的 `expf` kernel 报 `Error : Unimplemnt` + `lld: undefined symbol __nv_expf`，2.2.1 下同一用例 `rc=0` 通过） |
 | 空跑 CUDA 程序 | 无卡环境下无法运行（预期） |
 
-**结论**：工具链路线是对的，剩下的是一个**厂商编译器 bug**，需要用换版本或报障解决，不是我们代码的问题。
-已做的门控（`-DMAYA_NO_PTX=ON`：排除 `ds4_iq.cu` 的 WMMA `set_tc_kernel`、`tc_ok()` 强制 false）**没有绕过该挂死**，说明挂死点不在张量核段。
+**更正记录**：v1 曾把 `ds4_iq.cu` 判为"编译器前端挂死"。实际是**采样错了进程**——`nvcc` 包装在等子进程所以显示 0% CPU，真正在算的是 `llc`（99%）。该文件对 LLVM 极重（3325 行、大量 `#pragma unroll` 与跨量化类型模板实例化），单文件编译可达 1 小时以上。
 
-下一步二选一：
-1. **换 SDK 版本**：试 `flagos-base-thead-ppu2.2.x` / 2.4.x 等镜像（`harbor.baai.ac.cn/flagos-base/` 下按 tag 试），或平头哥官方下载中心的最新 SDK；
-2. **报障**：把最小复现（`ds4_iq.cu` + `-fsyntax-only` 挂死）提给平头哥，附 `nvcc_wrapper.cfg` 的 archmap 与 `ppu_clang++ --version`。
-
-同时可先行验证的备选：`--targets maya`（只编 GLM 引擎，不含 `ds4_iq.cu`），可以先把整条镜像链路（导出 → nerdctl load → 启动 → 设备直通）跑通。
+**结论**：工具链路线成立，**2.2.1 解决了 libdevice 缺口**，剩下的只是"某个 TU 编译慢"。对策：
+1. **在 PPU 服务器上构建**（核数远多于这台 8 vCPU 虚拟机），或给构建机更多核；
+2. 或对该文件单独降优化（`set_source_files_properties(... COMPILE_FLAGS "-O1")`），用一点性能换编译时间。
 
 ### 1.1 基础环境
 
