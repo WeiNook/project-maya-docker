@@ -83,11 +83,22 @@ endif()
 if(MAYA_ENABLE_HIP)
   include(cmake/hip_backend.cmake)
 endif()
+# T-Head 真武 PPU：CUDA 形状的源码 + ppu-clang + SDK 的 CUDA 兼容 runtime（不支持 inline PTX）
+option(MAYA_ENABLE_PPU "Build for T-Head Zhenwu PPU (CUDA-source compatible)" OFF)
+if(MAYA_ENABLE_PPU)
+  include(cmake/ppu_backend.cmake)
+endif()
+# 任何一个 GPU 后端开着，就走 GPU 运行时那一套（原来写的是 CUDA OR HIP，PPU 也属于此列）
+if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP OR MAYA_ENABLE_PPU)
+  set(MAYA_GPU_BACKEND ON)
+else()
+  set(MAYA_GPU_BACKEND OFF)
+endif()
 # Intel GPUs: the CUDA-shaped kernel sources through include/maya/sycl_compat with oneAPI DPC++ (icx /
 # icpx -fsycl, Level Zero).  Today: the compat layer's own GPU test, maya-ik2's kernels and their two unit tests.
 option(MAYA_ENABLE_SYCL "Build the Intel GPU (SYCL) targets" OFF)
 if(MAYA_ENABLE_SYCL)
-  if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+  if(MAYA_GPU_BACKEND)
     message(FATAL_ERROR "MAYA_ENABLE_SYCL is its own backend; enable only one of CUDA, HIP and SYCL")
   endif()
   if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
@@ -801,7 +812,7 @@ target_link_libraries(strata-plan PRIVATE maya_plan)
 
 # ---- maya_core (GPU runtime) ---------------------------------------------
 # Only built when a GPU backend is on, so the Phase 1 targets keep working without a toolkit.
-if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+if(MAYA_GPU_BACKEND)
   add_library(maya_core STATIC src/core/device.cu src/core/pinned.cu src/platform/memory.cpp src/core/graph.cpp src/core/weights.cpp
                                src/core/layout.cpp)
   target_include_directories(maya_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -896,7 +907,7 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
                           src/ngram/ple_reader.cpp
                           src/platform/direct_file.cpp)
   target_link_libraries(maya_kernels PUBLIC maya_core maya_artifact)
-  if(MAYA_BUILD_TESTS AND (MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP))
+  if(MAYA_BUILD_TESTS AND (MAYA_GPU_BACKEND))
     add_executable(glm_layer_graph_test tests/glm_layer_graph_test.cu)
     target_link_libraries(glm_layer_graph_test PRIVATE maya_kernels ${_maya_gpu_runtime_target})
     add_test(NAME glm_layer_graph_test COMMAND glm_layer_graph_test)
@@ -1050,7 +1061,7 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
   if(WIN32 AND MAYA_ENABLE_CUDA)
     target_link_libraries(maya_engine PRIVATE dxgi)
   endif()
-  if(MAYA_BUILD_TESTS AND (MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP))
+  if(MAYA_BUILD_TESTS AND (MAYA_GPU_BACKEND))
     # the DFlash2 drafter against a CPU float forward of the same GGUF (glm_dflash_test <draft.gguf>; needs a GPU)
     add_executable(glm_dflash_test tests/glm_dflash_test.cu)
     target_include_directories(glm_dflash_test PRIVATE ${_maya_gpu_include_directories})
@@ -1143,7 +1154,7 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
   # DeepSeek-V4.1-Flash (EXL3, tools/ds4/pack.py; or a GGUF, tools/ds4/pack_gguf.py): its own engine over the kernel
   # libraries (src/ds4)
   # (CUDA, or HIP through include/maya/hip_compat as the GLM engine; Linux and Windows)
-  if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+  if(MAYA_GPU_BACKEND)
     add_executable(maya-ds4 src/ds4/ds4_main.cpp src/ds4/ds4_model.cu src/ds4/ds4_kernels.cu src/ds4/ds4_vision.cu
                               src/ds4/ds4_gguf.cu src/ds4/ds4_gguf_cpu.cpp src/ds4/ds4_iq.cu src/ds4/ds4_iq_cpu.cpp
                               src/ds4/ds4_lane_parity.cpp
@@ -1341,7 +1352,7 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
   # (Windows + NVIDIA: built by default since v1.1.74 - @cobra91's MSVC port; Windows + AMD as well, below;
   #  MAYA_IK2_WINDOWS=OFF leaves it out on Windows)
   option(MAYA_IK2_WINDOWS "Build maya-ik2 on Windows (NVIDIA and AMD)" ON)
-  if((MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP) AND WIN32 AND NOT MAYA_IK2_WINDOWS)
+  if((MAYA_GPU_BACKEND) AND WIN32 AND NOT MAYA_IK2_WINDOWS)
     message(STATUS "Maya: maya-ik2 not built on Windows (MAYA_IK2_WINDOWS=OFF)")
   endif()
   # (AMD: HIP through include/maya/hip_compat as the other engines - every arch of the HIP list, wave64 CDNA through
@@ -1465,7 +1476,7 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
     endif()
     # Tencent's Hy4-flash (a GGUF set, tools/hy4/pack_gguf.py): its own engine (src/hy4) on maya-ds4's ggml block-type
     # kernels (src/ds4/ds4_iq) and maya-mm3's OS helpers; NVIDIA, and AMD on Linux
-    if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+    if(MAYA_GPU_BACKEND)
       add_executable(maya-hy4 src/hy4/hy4_main.cpp src/hy4/hy4_model.cu src/hy4/hy4_vision.cu src/hy4/hy4_kernels.cu src/hy4/hy4_lane.cpp src/hy4/hy4_tp.cpp
                               src/ds4/ds4_iq.cu src/ds4/ds4_iq_cpu.cpp src/ds4/ds4_gguf_cpu.cpp src/ds4/ds4_lt.cu)
       if(MAYA_ENABLE_HIP AND MAYA_HIPBLASLT_AVAILABLE)   # (the prompt path's FP16 GEMMs on AMD: ds4_lt.cu, measured)
@@ -2344,7 +2355,7 @@ if(MAYA_NATIVE_EXPERTS)
       target_link_libraries(ds4_iq1_bench PRIVATE maya_kernels_cpu)
     endif()
   endif()
-  if(MAYA_BUILD_TESTS AND (MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP))
+  if(MAYA_BUILD_TESTS AND (MAYA_GPU_BACKEND))
     # the dense GEMV for several conversations at once (mv_nt) against the one-conversation GEMV, bit for bit; the
     # second run with the generic kernel alone (synthetic weights from ggml's quantizers)
     add_executable(glm_mv_nt_test tests/glm_mv_nt_test.cu)
@@ -2499,7 +2510,7 @@ if(MAYA_NATIVE_EXPERTS)
     add_executable(hip_ple_iq4 tests/hip/ple_iq4.cpp)
     target_link_libraries(hip_ple_iq4 PRIVATE maya_kernels maya_hip_runtime ggml-base)
   endif()
-  if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
+  if(MAYA_GPU_BACKEND)
     add_executable(native_expert_parity src/kernels/native_expert_parity.cpp)
     target_include_directories(native_expert_parity PRIVATE ${_maya_gpu_include_directories})
     target_link_libraries(native_expert_parity PRIVATE maya_kernels maya_kernels_cpu maya_artifact ${_maya_gpu_runtime_target})
@@ -2515,7 +2526,7 @@ if(MAYA_BUILD_TESTS)
   # Plan v0.3 P6: one expert applied to several tokens, bitwise vs the single-token kernel (synthetic, CPU only).
   # plan v0.3 P5: the device dequantizers vs the artifact's CPU dequantizers on the real shards (not a ctest: needs
   # the 38 GB model; run it by hand or from tools/gpu_session.py)
-  if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)   # #93: it needs the device dequantizers and a GPU runtime
+  if(MAYA_GPU_BACKEND)   # #93: it needs the device dequantizers and a GPU runtime
     add_executable(dequant_bf16_test src/kernels/dequant_bf16_test.cpp)
     target_link_libraries(dequant_bf16_test PRIVATE maya_kernels maya_artifact ${_maya_gpu_runtime_target})
   endif()
