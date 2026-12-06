@@ -19,7 +19,12 @@ TAG=""
 PIP_INDEX=""
 JOBS=""
 SAVE=1
-OUTDIR="$ROOT/dist"
+# 默认导出到 VMware 共享盘（/mnt/hgfs/D → 主机 D:），避免占用虚拟机磁盘
+if [ -d /mnt/hgfs/D ]; then
+  OUTDIR="/mnt/hgfs/D/maya-ppu-dist"
+else
+  OUTDIR="$ROOT/dist"
+fi
 
 while [ $# -gt 0 ]; do
   case "$1" in
