@@ -9,8 +9,8 @@
 
 | 物品 | 体积 | 说明 |
 |---|---|---|
-| `maya-ppu-1.2.2-zw610e.tar` | ~16GB | 镜像本体，含 `maya-ds4` 引擎 + PPU SDK 运行库 |
-| `maya-ppu-1.2.2-zw610e.tar.sha256` | 几十字节 | 校验收 |
+| `maya-ppu-1.2.2-zw610e-rootfs.tar` | **11GB** | 镜像根文件系统（扁平化），含 `maya-ds4` + PPU SDK 运行库 |
+| `maya-ppu-1.2.2-zw610e-rootfs.tar.sha256` | 几十字节 | 校验和（`78ca5e87...`） |
 | 模型目录 | **~277GB** | DeepSeek V4.1 · Maya-XS（含 Engram 表）。**不在镜像里**，需单独搬 |
 
 > 模型搬运优先用**移动硬盘直连**或内网文件服务。落盘位置建议 `/data/models/`，**必须是本地 NVMe**（Engram 表是随机读，放网络盘会拖垮吞吐）。
@@ -19,13 +19,21 @@
 
 ## 2. 导入镜像
 
+本镜像是**扁平化根文件系统**（不是 `docker save` 的层格式），因此用 `import` 而不是 `load`：
+
 ```bash
-sha256sum -c maya-ppu-1.2.2-zw610e.tar.sha256
-sudo nerdctl load -i maya-ppu-1.2.2-zw610e.tar
+sha256sum -c maya-ppu-1.2.2-zw610e-rootfs.tar.sha256
+sudo nerdctl import maya-ppu-1.2.2-zw610e-rootfs.tar maya-ppu:1.2.2-zw610e
 sudo nerdctl images | grep maya-ppu
 ```
 
-若是 k8s 命名空间的 containerd：`sudo nerdctl -n k8s.io load -i ...`
+导入的镜像**不带 ENTRYPOINT/ENV**，所以运行时必须显式给入口（`run-maya.sh` 已经内置）：
+
+```bash
+--entrypoint /usr/local/bin/maya-entrypoint
+```
+
+入口脚本自己会补齐 `PATH` / `LD_LIBRARY_PATH` / `MAYA_UPDATE_CHECK`，不需要额外的 `-e`。
 
 ---
 
@@ -49,6 +57,7 @@ sudo nerdctl run -d --name maya --network host --ipc host --shm-size 8g \
   --device /dev/alixpu_ppu2 --device /dev/alixpu_ppu3 \
   -e PORT=8080 -e API_KEY=sk-team-xxx \
   -v /data/models:/models -v /data/maya:/data \
+  --entrypoint /usr/local/bin/maya-entrypoint \
   maya-ppu:1.2.2-zw610e
 
 sudo nerdctl logs -f maya
@@ -95,7 +104,7 @@ sudo nerdctl exec maya /opt/maya/build/maya-ds4 --help >/dev/null && echo binary
 镜像按 `<版本>-zw610e` 打标签，互不覆盖：
 
 ```bash
-sudo nerdctl load -i maya-ppu-<新版本>-zw610e.tar
+sudo nerdctl import maya-ppu-<新版本>-zw610e-rootfs.tar maya-ppu:<新版本>-zw610e
 sudo nerdctl rm -f maya
 sudo nerdctl run -d --name maya ... maya-ppu:<新版本>-zw610e
 # 回滚：把 tag 换回旧版本，模型目录不动

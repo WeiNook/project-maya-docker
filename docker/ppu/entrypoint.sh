@@ -2,6 +2,13 @@
 # 容器入口：先自检 PPU 是否可见，再把参数交给 maya 启动
 set -eu
 
+# 扁平化导入（nerdctl import）时镜像不带 ENV，这里自己补齐
+export PATH="/opt/maya/.venv/bin:/opt/maya/build:/usr/local/PPU_SDK/ppu-smi/bin:/usr/local/PPU_SDK/asight/bin:/usr/local/PPU_SDK/CUDA_SDK/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export LD_LIBRARY_PATH="/usr/local/PPU_SDK/CUDA_SDK/lib64:/usr/local/PPU_SDK/lib"
+export MAYA_UPDATE_CHECK=0
+export PYTHONUNBUFFERED=1
+
+
 PORT="${PORT:-8080}"
 HOST="${HOST:-0.0.0.0}"
 API_KEY="${API_KEY:-}"

@@ -45,6 +45,7 @@ nerdctl rm -f "$NAME" >/dev/null 2>&1 || true
 
 nerdctl run $DETACH \
   --name "$NAME" \
+  --entrypoint /usr/local/bin/maya-entrypoint \
   --network host \
   --ipc host \
   --shm-size 8g \
