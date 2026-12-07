@@ -28,7 +28,11 @@ on:
         type: boolean
         default: true
       export_tar:
-        description: 导出可搬运的 tar 分卷（约 11GB）
+        description: 导出可搬运的 tar.gz 分卷（瘦身后约 2GB）
+        type: boolean
+        default: true
+      slim:
+        description: 瘦身（删编译器/静态库/MKL/asight 等，运行期不需要）
         type: boolean
         default: true
   push:
@@ -98,6 +102,7 @@ jobs:
             --build-arg PPU_ARCH="${PPU_ARCH}" \
             --build-arg MAYA_TARGETS="${TARGETS}" \
             --build-arg PREBUILT=0 \
+            --build-arg SLIM="$( [ '${{ inputs.slim }}' = 'false' ] && echo 0 || echo 1 )" \
             . 2>&1 | tail -60
           docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep "${IMAGE_NAME}"
 
@@ -134,29 +139,31 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 导出可搬运的 tar 并分卷
+      - name: 导出可搬运的 tar.gz 并分卷
         if: ${{ github.event_name == 'push' || inputs.export_tar }}
         run: |
-          set -e
+          set -eo pipefail
           mkdir -p out
-          OUT="out/${IMAGE_NAME}-${TAG}-image.tar"
-          docker save "${LOCAL_IMAGE}" -o "$OUT"
-          SIZE=$(stat -c %s "$OUT")
+          BASE="out/${IMAGE_NAME}-${TAG}-image"
+          TMP=/tmp/img.tar
+          docker save "${LOCAL_IMAGE}" -o "$TMP"
+          SIZE=$(stat -c %s "$TMP")
           echo "layered tar size: $SIZE"
           if [ "$SIZE" -lt 100000000 ]; then
-            # 层导出异常（containerd 快照存储下可能出现只写 manifest 的情况）：退回扁平化根文件系统
+            # 层导出异常（containerd 快照存储下可能只写 manifest）：退回扁平化根文件系统
             echo "层导出异常，改为扁平化导出（内网用 nerdctl import）"
             CID=$(docker create "${LOCAL_IMAGE}" true)
-            docker export "$CID" -o "$OUT"
+            docker export "$CID" -o "$TMP"
             docker rm "$CID" >/dev/null
             echo "flat" > out/FORMAT
           else
             echo "layered" > out/FORMAT
           fi
-          ls -lh "$OUT"
-          sha256sum "$OUT" | tee "out/${IMAGE_NAME}-${TAG}-image.tar.sha256"
-          split -b 1900m -d -a 2 "$OUT" "out/${IMAGE_NAME}-${TAG}-image.tar.part-"
-          rm -f "$OUT"
+          gzip -6 -c "$TMP" > "${BASE}.tar.gz"
+          rm -f "$TMP"
+          ls -lh "${BASE}.tar.gz"
+          sha256sum "${BASE}.tar.gz" | tee "${BASE}.tar.gz.sha256"
+          split -b 1900m -d -a 2 "${BASE}.tar.gz" "${BASE}.tar.gz.part-"
           ls -lh out/
 
       - name: 上传 tar 分卷
@@ -183,12 +190,12 @@ jobs:
             echo "### 搬到内网后"
             echo ""
             echo '```bash'
-            echo "cat maya-ppu-*-image.tar.part-* > image.tar"
-            echo "sha256sum -c maya-ppu-*-image.tar.sha256"
+            echo "cat maya-ppu-*-image.tar.gz.part-* > image.tar.gz"
+            echo "sha256sum -c maya-ppu-*-image.tar.gz.sha256"
             if [ "$FMT" = "flat" ]; then
-              echo "sudo nerdctl import image.tar maya-ppu:${TAG}"
+              echo "sudo nerdctl import image.tar.gz maya-ppu:${TAG}"
             else
-              echo "sudo nerdctl load -i image.tar"
+              echo "sudo nerdctl load -i image.tar.gz"
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

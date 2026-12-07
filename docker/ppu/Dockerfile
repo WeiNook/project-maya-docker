@@ -113,6 +113,30 @@ RUN chmod +x /usr/local/bin/maya-pkgs \
  && echo "venv packages: $PKGS" \
  && /opt/maya/.venv/bin/pip install -q ${PIP_INDEX_URL:+--index-url ${PIP_INDEX_URL}} $PKGS
 
+# ---- 瘦身：删掉编译期/无关组件（运行期只需 CUDA_SDK/lib64 与 ppu-smi）----
+# SLIM=0 关闭；SLIM=1 默认。
+# 判定依据（实测）：maya-ds4 的 ldd 只有 libcudart/libcublas/libcublasLt（来自 CUDA_SDK/lib64）
+# 与 libc/libm/libstdc++；不含 mkl、nccl、pccl。编译器类二进制只在构建机需要。
+ARG SLIM=1
+RUN set -eux; \
+    if [ "$SLIM" != "0" ]; then \
+      rm -rf /root/.cache /root/.wget-hsts /root/.python_history /root/.bash_history /root/.viminfo; \
+      rm -rf /var/lib/apt/lists/* /var/cache/apt/* /tmp/* /var/tmp/*; \
+      rm -rf /usr/share/doc/* /usr/share/man/* /usr/share/info/*; \
+      rm -rf /usr/local/PPU_SDK/asight; \
+      rm -rf /usr/local/ppu-sdk-samples /usr/local/PPU_SDK/samples; \
+      rm -rf /usr/local/pccl /usr/local/comm_tools; \
+      rm -rf /usr/local/lib/libmkl_*; \
+      rm -rf /usr/local/PPU_SDK/targets/x86_64-linux/include; \
+      rm -rf /usr/local/PPU_SDK/CUDA_SDK/include /usr/local/PPU_SDK/CUDA_SDK/nvvm \
+             /usr/local/PPU_SDK/CUDA_SDK/compute-sanitizer /usr/local/PPU_SDK/CUDA_SDK/extras; \
+      find /usr/local/PPU_SDK -name '*.a' -delete; \
+      find /usr/local/PPU_SDK -name '*.bc' -delete; \
+      find /usr/local/PPU_SDK/bin /usr/local/PPU_SDK/CUDA_SDK/bin -maxdepth 1 -type f -size +20M -delete || true; \
+      find / -xdev -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true; \
+      echo "--- 瘦身完成 ---"; du -sh /usr/local/PPU_SDK /usr/local/lib 2>/dev/null || true; \
+    fi
+
 VOLUME ["/models", "/data"]
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/maya-entrypoint"]

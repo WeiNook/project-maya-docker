@@ -9,8 +9,14 @@
 
 | 物品 | 体积 | 说明 |
 |---|---|---|
-| `maya-ppu-1.2.2-zw610e-rootfs.tar` | **11GB** | 镜像根文件系统（扁平化），含 `maya-ds4` + PPU SDK 运行库 |
-| `maya-ppu-1.2.2-zw610e-rootfs.tar.sha256` | 几十字节 | 校验和（`78ca5e87...`） |
+| **`maya-ppu-1.2.2-zw610e-slim.tar.gz`**（推荐） | **1.3GB** | 瘦身后再压缩的根文件系统，含 `maya-ds4` + 运行所需 SDK 库 |
+| `maya-ppu-1.2.2-zw610e-slim.tar.gz.sha256` | 几十字节 | 校验和 |
+| `maya-ppu-1.2.2-zw610e-rootfs.tar`（可选，完整版） | 11GB | 未瘦身：带编译器、静态库、MKL、asight、pccl |
+
+**瘦身删掉了什么**（运行期不需要）：`PPU_SDK/bin`（clang/lld/ppu-llc）、`CUDA_SDK/bin`（nvcc）、
+`CUDA_SDK/include`、`targets/x86_64-linux/include` 头文件、全部 `*.a`/`*.bc` 静态库、
+`asight`（性能分析）、`pccl`/`comm_tools`（单机不用）、Intel MKL、`/root/.cache`、apt 缓存与 man/doc。
+根文件系统 10.2GB → **4.14GB**，压缩后 1.3GB。**运行期依赖零缺失**（`ldd` 已核）。
 | 模型目录 | **~277GB** | DeepSeek V4.1 · Maya-XS（含 Engram 表）。**不在镜像里**，需单独搬 |
 
 > 模型搬运优先用**移动硬盘直连**或内网文件服务。落盘位置建议 `/data/models/`，**必须是本地 NVMe**（Engram 表是随机读，放网络盘会拖垮吞吐）。
@@ -19,12 +25,20 @@
 
 ## 2. 导入镜像
 
-本镜像是**扁平化根文件系统**（不是 `docker save` 的层格式），因此用 `import` 而不是 `load`：
+本镜像是**扁平化根文件系统**（不是 `docker save` 的层格式），因此用 `import` 而不是 `load`。
+压缩包可直接导入（nerdctl 自动识别 gzip）：
 
 ```bash
-sha256sum -c maya-ppu-1.2.2-zw610e-rootfs.tar.sha256
-sudo nerdctl import maya-ppu-1.2.2-zw610e-rootfs.tar maya-ppu:1.2.2-zw610e
+sha256sum -c maya-ppu-1.2.2-zw610e-slim.tar.gz.sha256
+sudo nerdctl import maya-ppu-1.2.2-zw610e-slim.tar.gz maya-ppu:1.2.2-zw610e
 sudo nerdctl images | grep maya-ppu
+```
+
+若该 nerdctl 版本不认压缩包，先解压再导入：
+
+```bash
+gunzip -kc maya-ppu-1.2.2-zw610e-slim.tar.gz > image.tar
+sudo nerdctl import image.tar maya-ppu:1.2.2-zw610e
 ```
 
 导入的镜像**不带 ENTRYPOINT/ENV**，所以运行时必须显式给入口（`run-maya.sh` 已经内置）：
