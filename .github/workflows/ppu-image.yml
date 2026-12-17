@@ -88,14 +88,30 @@ jobs:
           test -d vendor/llama.cpp/ggml
           du -sh vendor/llama.cpp
 
+      - name: 登录 GHCR（仅当 SDK 镜像在 ghcr.io 时需要）
+        if: ${{ startsWith(env.SDK_IMAGE, 'ghcr.io/') }}
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: 拉取 PPU SDK 基础镜像（单独一步，超时可见）
+        run: |
+          set -eo pipefail
+          echo "镜像: ${SDK_IMAGE}"
+          START=$(date +%s)
+          if ! timeout 1800 docker pull "${SDK_IMAGE}"; then
+            echo "::error::拉取 SDK 基础镜像失败或超过 30 分钟。runner 可能连不上 harbor.baai.ac.cn；见 docs/PPU-镜像构建与部署.md 的「镜像走 GHCR 中转」一节"
+            exit 1
+          fi
+          echo "pull 用时 $(( $(date +%s) - START ))s"
+          docker image inspect "${SDK_IMAGE}" --format 'local size={{.Size}}'
+
       - name: 构建镜像（从源码编译引擎）
         run: |
           set -eo pipefail
           VER=$(cat VERSION)
-          SHORT=$(git rev-parse --short HEAD)
           TAG="${VER}-zw610e"
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "LOCAL_IMAGE=${IMAGE_NAME}:${TAG}" >> "$GITHUB_ENV"
+          # 后台构建 + 看门狗：编译期可能几十分钟没输出，每 45 秒报一次心跳与最后一行日志
           docker build -f docker/ppu/Dockerfile \
             -t "${IMAGE_NAME}:${TAG}" \
             --build-arg PPU_SDK_IMAGE="${SDK_IMAGE}" \
@@ -103,7 +119,18 @@ jobs:
             --build-arg MAYA_TARGETS="${TARGETS}" \
             --build-arg PREBUILT=0 \
             --build-arg SLIM="$( [ '${{ inputs.slim }}' = 'false' ] && echo 0 || echo 1 )" \
-            . 2>&1 | tail -60
+            . > /tmp/build.log 2>&1 &
+          BP=$!
+          while kill -0 "$BP" 2>/dev/null; do
+            sleep 45
+            echo "[$(date -u +%T)] 构建中… 最近日志: $(tail -1 /tmp/build.log | cut -c1-140)"
+          done
+          if ! wait "$BP"; then
+            echo "::error::docker build 失败，最后 80 行："
+            tail -80 /tmp/build.log
+            exit 1
+          fi
+          tail -20 /tmp/build.log
           docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep "${IMAGE_NAME}"
 
       - name: 冒烟测试

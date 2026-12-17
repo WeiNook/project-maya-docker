@@ -62,6 +62,24 @@
 
 > 注意：服务器上的驱动是 **1.6.3**、SDK 侧是 **2.1.0**。官方口径「v1.0 之后 KMD 与 SDK 可任意组合」，所以这个搭配成立；若运行期报 HGGC 版本不匹配，就把基础镜像换成与服务器 SDK 版本一致的镜像（B/C）。
 
+### 镜像走 GHCR 中转（runner 连不上 harbor 时）
+
+GitHub runner 在境外，`harbor.baai.ac.cn` 可能很慢或连不上（表现为「拉取 PPU SDK 基础镜像」超时）。
+一次中转后一劳永逸：在一台国内机器（例如构建机）把 SDK 镜像推到 GHCR，之后 workflow 的
+`sdk_image` 填 GHCR 地址即可（流水线已内置 ghcr 登录步骤）。
+
+```bash
+# 国内机器上（能快速拉 harbor）
+docker pull harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.2.1:2.3.0
+docker tag  harbor.baai.ac.cn/flagos-base/flagos-base-thead-ppu2.2.1:2.3.0 \
+           ghcr.io/<owner>/<repo>/sdk:ppu-thead-2.2.1
+echo <PAT，需 write:packages> | docker login ghcr.io -u <owner> --password-stdin
+docker push ghcr.io/<owner>/<repo>/sdk:ppu-thead-2.2.1
+```
+
+然后 Run workflow 时把 `sdk_image` 填 `ghcr.io/<owner>/<repo>/sdk:ppu-thead-2.2.1`。
+体积约 16GB，push 一次即可；之后每次构建都从 GHCR 拉（runner 到 GHCR 同属 Azure，最快）。
+
 ### 1.2 在服务器上确认 SDK 版本（30 秒）
 
 ```bash
