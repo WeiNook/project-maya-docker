@@ -172,7 +172,7 @@ jobs:
           docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep "${IMAGE_NAME}:${TAG}-slim"
           echo "slim=1" >> "$GITHUB_OUTPUT"
 
-      - name: 推送到 GHCR（单层瘦身 = 默认标签；分层完整版带 -layered，按需拉）
+      - name: 推送到 GHCR：单层瘦身（默认标签，先推、失败重试）
         if: ${{ github.event_name == 'push' || inputs.push_ghcr }}
         run: |
           set -eo pipefail
@@ -180,35 +180,62 @@ jobs:
           IMG="ghcr.io/${REPO}/${IMAGE_NAME}"
           SHORT=$(git rev-parse --short HEAD)
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          # 1) 分层完整版（构建原样；含 SDK 基础层 16GB，但层与旧版共享，增量很小）
-          for T in "${TAG}-layered" "${TAG}-${SHORT}-layered"; do
-            docker tag "${LOCAL_IMAGE}" "${IMG}:${T}"
-            docker push "${IMG}:${T}"
-          done
-          # 2) 单层瘦身版（约 4.1GB）→ 默认标签；扁平化失败则用分层版兜底
+          push_retry() {
+            ref="$1"; attempt=0
+            until docker push "$ref"; do
+              attempt=$((attempt+1))
+              [ "$attempt" -ge 3 ] && { echo "::error::推送失败（已重试 3 次）：$ref"; return 1; }
+              echo "::warning::push $ref 失败，第 $attempt 次重试（等 15s）"; sleep 15
+            done
+          }
           if [ "${{ steps.flatten.outputs.slim }}" = "1" ]; then
             SRC="${IMAGE_NAME}:${TAG}-slim"
             DEF_TAGS="${TAG} ${TAG}-slim ${TAG}-${SHORT} latest"
             KIND="单层瘦身（~4.1GB pull）"
           else
+            echo "::warning::扁平化未成功，单层瘦身镜像不存在；默认标签改推分层版"
             SRC="${LOCAL_IMAGE}"
             DEF_TAGS="${TAG} ${TAG}-${SHORT} latest"
             KIND="分层完整（瘦身失败回退）"
           fi
           for T in $DEF_TAGS; do
             docker tag "$SRC" "${IMG}:${T}"
-            docker push "${IMG}:${T}"
+            push_retry "${IMG}:${T}"
           done
           {
-            echo "### 已推送到 GHCR"
+            echo "### 已推送到 GHCR（默认标签）"
             echo ""
             echo "| 标签 | 形态 | 大小 |"
             echo "|---|---|---|"
             echo "| \`${IMG}:${TAG}\` | ${KIND} | 默认 |"
             echo "| \`${IMG}:${TAG}-slim\` | 单层瘦身 | ~4.1GB |"
-            echo "| \`${IMG}:${TAG}-layered\` | 分层完整 | ~16GB 层数据 |"
-            echo "| \`${IMG}:${TAG}-${SHORT}\` | 默认形状 + 提交号 | 固定到本次构建 |"
+            echo "| \`${IMG}:${TAG}-${SHORT}\` | 默认形态 + 提交号 | 固定到本次构建 |"
             echo "| \`${IMG}:latest\` | 同默认 | 最新一次 |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 推送到 GHCR：分层完整版（-layered，失败不影响产物）
+        if: ${{ github.event_name == 'push' || inputs.push_ghcr }}
+        continue-on-error: true
+        run: |
+          set -eo pipefail
+          REPO="${GITHUB_REPOSITORY,,}"
+          IMG="ghcr.io/${REPO}/${IMAGE_NAME}"
+          SHORT=$(git rev-parse --short HEAD)
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          push_retry() {
+            ref="$1"; attempt=0
+            until docker push "$ref"; do
+              attempt=$((attempt+1))
+              [ "$attempt" -ge 3 ] && return 1
+              echo "::warning::push $ref 失败，第 $attempt 次重试（等 15s）"; sleep 15
+            done
+          }
+          for T in "${TAG}-layered" "${TAG}-${SHORT}-layered"; do
+            docker tag "${LOCAL_IMAGE}" "${IMG}:${T}"
+            push_retry "${IMG}:${T}"
+          done
+          {
+            echo "| \`${IMG}:${TAG}-layered\` | 分层完整 | ~16GB 层数据 |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 导出可搬运的 tar.zst（单层瘦身镜像；没有则退回分层原镜像）
