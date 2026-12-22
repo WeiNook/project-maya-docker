@@ -144,29 +144,74 @@ jobs:
           docker run --rm --entrypoint sh "${LOCAL_IMAGE}" -c \
             'ls -l /opt/maya/build/ /usr/local/PPU_SDK/ppu-smi/bin/ppu-smi | tail -6'
 
-      - name: 推送到 GHCR
+      - name: 扁平化为单层瘦身镜像（白化兑现，约 4.1GB，供 GHCR 与导出共用）
+        id: flatten
+        run: |
+          set -eo pipefail
+          TMP=/tmp/rootfs.tar
+          CID=$(docker create "${LOCAL_IMAGE}")
+          docker export "$CID" -o "$TMP"
+          docker rm "$CID" >/dev/null 2>&1 || true
+          SIZE=$(stat -c %s "$TMP")
+          echo "flattened rootfs: $SIZE bytes ($(du -h "$TMP" | cut -f1))"
+          if [ "$SIZE" -lt 100000000 ]; then
+            echo "::warning::扁平化结果异常偏小（$SIZE），跳过瘦身，按分层原镜像继续"
+            rm -f "$TMP"; echo "slim=0" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          docker import \
+            --change 'ENTRYPOINT ["/usr/local/bin/maya-entrypoint"]' \
+            --change 'WORKDIR /opt/maya' \
+            --change 'ENV MAYA_UPDATE_CHECK=0' \
+            --change 'ENV PYTHONUNBUFFERED=1' \
+            --change 'ENV PATH=/opt/maya/.venv/bin:/usr/local/PPU_SDK/CUDA_SDK/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
+            --change 'ENV LD_LIBRARY_PATH=/usr/local/PPU_SDK/CUDA_SDK/lib64:/usr/local/PPU_SDK/lib' \
+            --change 'VOLUME ["/models","/data"]' \
+            --change 'EXPOSE 8080' \
+            "$TMP" "${IMAGE_NAME}:${TAG}-slim" >/dev/null
+          rm -f "$TMP"
+          docker images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep "${IMAGE_NAME}:${TAG}-slim"
+          echo "slim=1" >> "$GITHUB_OUTPUT"
+
+      - name: 推送到 GHCR（单层瘦身 = 默认标签；分层完整版带 -layered，按需拉）
         if: ${{ github.event_name == 'push' || inputs.push_ghcr }}
         run: |
-          set -e
+          set -eo pipefail
           REPO="${GITHUB_REPOSITORY,,}"
           IMG="ghcr.io/${REPO}/${IMAGE_NAME}"
           SHORT=$(git rev-parse --short HEAD)
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker tag "${LOCAL_IMAGE}" "${IMG}:${TAG}"
-          docker tag "${LOCAL_IMAGE}" "${IMG}:${TAG}-${SHORT}"
-          docker tag "${LOCAL_IMAGE}" "${IMG}:latest"
-          docker push "${IMG}:${TAG}"
-          docker push "${IMG}:${TAG}-${SHORT}"
-          docker push "${IMG}:latest"
+          # 1) 分层完整版（构建原样；含 SDK 基础层 16GB，但层与旧版共享，增量很小）
+          for T in "${TAG}-layered" "${TAG}-${SHORT}-layered"; do
+            docker tag "${LOCAL_IMAGE}" "${IMG}:${T}"
+            docker push "${IMG}:${T}"
+          done
+          # 2) 单层瘦身版（约 4.1GB）→ 默认标签；扁平化失败则用分层版兜底
+          if [ "${{ steps.flatten.outputs.slim }}" = "1" ]; then
+            SRC="${IMAGE_NAME}:${TAG}-slim"
+            DEF_TAGS="${TAG} ${TAG}-slim ${TAG}-${SHORT} latest"
+            KIND="单层瘦身（~4.1GB pull）"
+          else
+            SRC="${LOCAL_IMAGE}"
+            DEF_TAGS="${TAG} ${TAG}-${SHORT} latest"
+            KIND="分层完整（瘦身失败回退）"
+          fi
+          for T in $DEF_TAGS; do
+            docker tag "$SRC" "${IMG}:${T}"
+            docker push "${IMG}:${T}"
+          done
           {
-            echo "### 镜像已推送 \`${IMG}:${TAG}\`"
+            echo "### 已推送到 GHCR"
             echo ""
-            echo '```'
-            echo "nerdctl pull ${IMG}:${TAG}   # 有外网的机器"
-            echo '```'
+            echo "| 标签 | 形态 | 大小 |"
+            echo "|---|---|---|"
+            echo "| \`${IMG}:${TAG}\` | ${KIND} | 默认 |"
+            echo "| \`${IMG}:${TAG}-slim\` | 单层瘦身 | ~4.1GB |"
+            echo "| \`${IMG}:${TAG}-layered\` | 分层完整 | ~16GB 层数据 |"
+            echo "| \`${IMG}:${TAG}-${SHORT}\` | 默认形状 + 提交号 | 固定到本次构建 |"
+            echo "| \`${IMG}:latest\` | 同默认 | 最新一次 |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 导出可搬运的 tar.zst（扁平化为单层 + 重建 ENTRYPOINT，体积最小）
+      - name: 导出可搬运的 tar.zst（单层瘦身镜像；没有则退回分层原镜像）
         if: ${{ github.event_name == 'push' || inputs.export_tar }}
         run: |
           set -eo pipefail
@@ -174,29 +219,13 @@ jobs:
           mkdir -p out
           BASE="out/${IMAGE_NAME}-${TAG}-image"
           TMP=/tmp/img.tar
-          # 镜像以 SDK 基础镜像为底（~16GB 层）。直接 docker save 会把那些层全带上 → 11.9GB → 压完 4.5GB。
-          # 改为：导出容器根文件系统（4.1GB，白化已生效），再重建一个"单层镜像"（保留入口/环境变量），
-          # 这样 docker save 只有这一层 → zstd 后 ~1.3GB，而且 nerdctl load 后仍带 ENTRYPOINT。
-          if CID=$(docker create "${LOCAL_IMAGE}") && docker export "$CID" -o "$TMP" && [ "$(stat -c %s "$TMP")" -gt 100000000 ]; then
-            docker rm "$CID" >/dev/null 2>&1 || true
-            echo "flattened rootfs: $(du -h "$TMP" | cut -f1)"
-            docker import \
-              --change 'ENTRYPOINT ["/usr/local/bin/maya-entrypoint"]' \
-              --change 'WORKDIR /opt/maya' \
-              --change 'ENV MAYA_UPDATE_CHECK=0' \
-              --change 'ENV PYTHONUNBUFFERED=1' \
-              --change 'ENV PATH=/opt/maya/.venv/bin:/usr/local/PPU_SDK/CUDA_SDK/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin' \
-              --change 'ENV LD_LIBRARY_PATH=/usr/local/PPU_SDK/CUDA_SDK/lib64:/usr/local/PPU_SDK/lib' \
-              --change 'VOLUME ["/models","/data"]' \
-              --change 'EXPOSE 8080' \
-              "$TMP" "${IMAGE_NAME}:${TAG}-packed" >/dev/null
-            docker save "${IMAGE_NAME}:${TAG}-packed" -o "$TMP"
-            echo "reloaded: $(stat -c %s "$TMP") bytes"
+          if docker image inspect "${IMAGE_NAME}:${TAG}-slim" >/dev/null 2>&1; then
+            SRC="${IMAGE_NAME}:${TAG}-slim"
           else
-            echo "flatten failed; fall back to layered save (~16GB uncompressed)"
-            docker rm -f "$CID" >/dev/null 2>&1 || true
-            docker save "${LOCAL_IMAGE}" -o "$TMP"
+            SRC="${LOCAL_IMAGE}"; echo "no slim image; exporting layered ${SRC}"
           fi
+          docker save "$SRC" -o "$TMP"
+          echo "saved: $(stat -c %s "$TMP") bytes ($(du -h "$TMP" | cut -f1))"
           zstd -T0 -3 -q -f "$TMP" -o "${BASE}.tar.zst"
           rm -f "$TMP"
           ls -lh "${BASE}.tar.zst"
@@ -222,7 +251,8 @@ jobs:
             echo "- 镜像：\`${LOCAL_IMAGE}\`"
             echo "- SDK：\`${SDK_IMAGE}\`"
             echo "- 架构：\`${PPU_ARCH}\`　引擎：\`${TARGETS}\`"
-            echo "- 产物：单层镜像 tar.zst（保留 ENTRYPOINT/ENV/WORKDIR，\`nerdctl load\` 后照常 \`nerdctl run\`）"
+            echo "- GHCR：单层瘦身 \`<镜像>:${TAG}\` 与 \`<镜像>:${TAG}-slim\`（~4.1GB pull）；分层完整 \`<镜像>:${TAG}-layered\`（~16GB 层数据）"
+            echo "- 产物：\`maya-ppu-*-image.tar.zst\`（单层镜像，保留 ENTRYPOINT/ENV/WORKDIR；\`nerdctl load\` 后照常 \`nerdctl run\`）"
             echo ""
             echo "### 搬到内网后"
             echo ""
@@ -230,5 +260,12 @@ jobs:
             echo "cat maya-ppu-*-image.tar.zst.part-* > image.tar.zst"
             echo "sha256sum -c maya-ppu-*-image.tar.zst.sha256"
             echo "sudo nerdctl load -i image.tar.zst"
+            echo '```'
+            echo ""
+            echo "### 有外网的机器 / 另一台机器"
+            echo ""
+            echo '```bash'
+            echo "nerdctl pull ghcr.io/${GITHUB_REPOSITORY,,}/maya-ppu:${TAG}-slim      # 瘦身（推荐）"
+            echo "nerdctl pull ghcr.io/${GITHUB_REPOSITORY,,}/maya-ppu:${TAG}-layered   # 分层完整（需要保留层结构时）"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
