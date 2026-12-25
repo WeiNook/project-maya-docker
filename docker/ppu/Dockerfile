@@ -101,6 +101,7 @@ COPY --from=build /src/setup.py /opt/maya/setup.py
 COPY --from=build /src/VERSION  /opt/maya/VERSION
 COPY --from=build /src/LICENSE* /opt/maya/
 COPY --from=build /out/bin      /opt/maya/build
+COPY --from=build /llama.cpp   /opt/maya/third_party/llama.cpp
 COPY docker/ppu/entrypoint.sh   /usr/local/bin/maya-entrypoint
 RUN chmod +x /usr/local/bin/maya-entrypoint
 
@@ -111,7 +112,9 @@ RUN chmod +x /usr/local/bin/maya-pkgs \
  && /opt/maya/.venv/bin/pip install -q --upgrade pip \
  && PKGS=$(python3 /usr/local/bin/maya-pkgs /opt/maya/setup.py) \
  && echo "venv packages: $PKGS" \
- && /opt/maya/.venv/bin/pip install -q ${PIP_INDEX_URL:+--index-url ${PIP_INDEX_URL}} $PKGS
+ && /opt/maya/.venv/bin/pip install -q ${PIP_INDEX_URL:+--index-url ${PIP_INDEX_URL}} $PKGS \
+ && /opt/maya/.venv/bin/pip install -q ${PIP_INDEX_URL:+--index-url ${PIP_INDEX_URL}} cmake ninja "tokenizers<1" \
+ && /opt/maya/.venv/bin/python -c "import json,pathlib; pathlib.Path('/opt/maya/.venv/.strata-pip.json').write_text(json.dumps(['numpy','jinja2','regex','pyyaml','tqdm','requests','cmake','ninja','pillow','psutil','jsonschema>=4.18,<5','tokenizers<1']))"
 
 # ---- 瘦身：删掉编译期/无关组件（运行期只需 CUDA_SDK/lib64 与 ppu-smi）----
 # SLIM=0 关闭；SLIM=1 默认。
