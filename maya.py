@@ -3117,7 +3117,9 @@ def check_pc(a, family: str = "glm", gguf: bool = False, ds4_quant: str = "exl3"
 
     drv = min(S.driver_major(g) for g in chosen)
     need_drv = 580 if nv and nv >= (13, 0) else 525
-    if drv < need_drv:
+    # (PPU: the T-Head SDK ships its own runtime; its driver number is not an NVIDIA driver's)
+    ppu_sdk = os.path.isdir("/usr/local/PPU_SDK")
+    if drv < need_drv and not ppu_sdk:
         problems.append((f"the NVIDIA driver {chosen[0]['driver']} is too old: {need_drv} or newer is needed",
                          ("" if WIN else "Ubuntu: sudo ubuntu-drivers install, then restart; or ") +
                          "https://www.nvidia.com/drivers"))
