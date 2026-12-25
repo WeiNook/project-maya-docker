@@ -85,7 +85,9 @@ jobs:
           git -C vendor/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp
           git -C vendor/llama.cpp fetch -q --depth 1 origin "$COMMIT"
           git -C vendor/llama.cpp checkout -q FETCH_HEAD
+          rm -rf vendor/llama.cpp/.git
           test -d vendor/llama.cpp/ggml
+          test -d vendor/llama.cpp/gguf-py
           du -sh vendor/llama.cpp
 
       - name: 登录 GHCR（仅当 SDK 镜像在 ghcr.io 时需要）
