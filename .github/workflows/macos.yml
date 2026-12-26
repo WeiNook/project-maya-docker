@@ -3,9 +3,11 @@
 # step says whether Metal is usable there; without a Metal GPU the GPU tests are skipped (the CPU ones still run).
 name: macos
 
+# fork 说明：这是上游 macOS Metal 引擎构建 的 CI，每次 push/PR 都会跑；fork 只改 PPU 打包，不需要它。
+# 改为仅手动触发（Actions → 该 workflow → Run workflow）。要恢复自动：取消下面两行注释。
 on:
-  push:
-  pull_request:
+  # push:
+  # pull_request:
   workflow_dispatch:
 
 permissions:

@@ -2,9 +2,10 @@
 # the SVGs - main never gets a bot commit.
 name: badges
 
+# fork 说明：上游每天定时刷 README 徽章；fork 不需要，改为仅手动触发。
 on:
-  schedule:
-    - cron: "17 3 * * *"
+  # schedule:
+  #   - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
