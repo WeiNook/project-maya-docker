@@ -3,9 +3,11 @@
 # needed. GPU builds and tests run on the maintainers' machines before a merge (CONTRIBUTING.md).
 name: tests
 
+# fork 说明：这是上游 Python 测试 / SYCL 源码检查 的 CI，每次 push/PR 都会跑；fork 只改 PPU 打包，不需要它。
+# 改为仅手动触发（Actions → 该 workflow → Run workflow）。要恢复自动：取消下面两行注释。
 on:
-  push:
-  pull_request:
+  # push:
+  # pull_request:
   workflow_dispatch:
 
 permissions:
